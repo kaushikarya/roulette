@@ -395,6 +395,46 @@
     margin-top: 18px;
     max-width: 380px;
   }
+  .history-bar {
+    padding: 2px 2px 10px;
+    max-width: 420px;
+  }
+  .history-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-width: 420px;
+    max-height: 260px;
+    overflow-y: auto;
+    padding-right: 4px;
+  }
+  .history-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 10px;
+    background: var(--paper-raised);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+  .history-date {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--ink);
+  }
+  .history-detail {
+    font-size: 0.78rem;
+    color: var(--ink-muted);
+  }
+  .history-both {
+    color: var(--stamp);
+    font-weight: 700;
+  }
+  .history-empty {
+    font-size: 0.8rem;
+    color: var(--ink-muted);
+    padding: 4px 2px;
+  }
   .filter-bar-row {
     display: flex;
     align-items: center;
@@ -456,6 +496,7 @@
     <div class="primary">
       <div id="mainArea"></div>
       <div id="filterArea"></div>
+      <div id="historyArea"></div>
     </div>
     <div class="secondary">
       <div class="manage-heading">Subjects</div>
@@ -465,7 +506,7 @@
 </div>
 
 <script>
-const STORAGE_KEY = 'study_roulette_state_v10';
+const STORAGE_KEY = 'study_roulette_state_v11';
 
 const ICON_SHUFFLE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"></polyline><line x1="4" y1="20" x2="21" y2="3"></line><polyline points="21 16 21 21 16 21"></polyline><line x1="15" y1="15" x2="21" y2="21"></line><line x1="4" y1="4" x2="9" y2="9"></line></svg>';
 const ICON_CHECK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>';
@@ -553,7 +594,8 @@ function defaultState() {
     manageOpen: false,
     drawnKeys: [],
     filterActive: false,
-    selectedKeys: []
+    selectedKeys: [],
+    sessionLog: {}
   };
 }
 
@@ -566,6 +608,7 @@ function load() {
     if (s.lastDate !== today) { s.doneCount = 0; s.lastDate = today; }
     if (typeof s.filterActive !== 'boolean') s.filterActive = false;
     if (!Array.isArray(s.selectedKeys)) s.selectedKeys = [];
+    if (!s.sessionLog || typeof s.sessionLog !== 'object') s.sessionLog = {};
     return s;
   } catch (e) { return defaultState(); }
 }
@@ -735,6 +778,7 @@ function nextQuestion() {
   }
   const pick = weightedPick(available);
   state.drawnKeys.push(taskKey(pick));
+  recordCompletion(state.current.subjectId, state.current.subjectName);
   state.doneCount += 1;
   state.current.subjectName = pick.subjectName;
   state.current.task = pick.task;
@@ -798,8 +842,17 @@ function startTick() {
 }
 function stopTick() { if (tickHandle) { clearInterval(tickHandle); tickHandle = null; } }
 
+function recordCompletion(subjectId, subjectName) {
+  if (!state.sessionLog) state.sessionLog = {};
+  const day = new Date().toDateString();
+  if (!state.sessionLog[day]) state.sessionLog[day] = {};
+  if (!state.sessionLog[day][subjectId]) state.sessionLog[day][subjectId] = { name: subjectName, count: 0 };
+  state.sessionLog[day][subjectId].count += 1;
+}
+
 function markDone() {
   if (!state.current) return;
+  recordCompletion(state.current.subjectId, state.current.subjectName);
   state.doneCount += 1;
   state.sessionCount += 1;
   state.current = null;
@@ -836,7 +889,50 @@ function render() {
   renderTally();
   renderMain();
   renderFilterBar();
+  renderHistory();
   renderManage();
+}
+
+let historyOpen = false;
+function toggleHistory() { historyOpen = !historyOpen; render(); }
+
+function formatHistoryDate(dateStr) {
+  const today = new Date().toDateString();
+  const yesterday = new Date(Date.now() - 86400000).toDateString();
+  if (dateStr === today) return 'Today';
+  if (dateStr === yesterday) return 'Yesterday';
+  const d = new Date(dateStr);
+  return isNaN(d) ? dateStr : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+}
+
+function renderHistory() {
+  const el = document.getElementById('historyArea');
+  if (!el) return;
+  const log = state.sessionLog || {};
+  const days = Object.keys(log).sort((a, b) => new Date(b) - new Date(a));
+  let html = `<div class="history-bar">
+    <button type="button" class="filter-link" onclick="toggleHistory()">${historyOpen ? 'Hide' : 'Show'} session history</button>
+  </div>`;
+  if (historyOpen) {
+    if (days.length === 0) {
+      html += `<div class="history-empty">No sessions logged yet.</div>`;
+    } else {
+      html += `<div class="history-list">`;
+      days.slice(0, 30).forEach(day => {
+        const entry = log[day];
+        const subjectIds = Object.keys(entry);
+        const total = subjectIds.reduce((sum, id) => sum + entry[id].count, 0);
+        const both = subjectIds.length >= 2;
+        const names = subjectIds.map(id => `${entry[id].name} (${entry[id].count})`).join(' \u00b7 ');
+        html += `<div class="history-row">
+          <span class="history-date">${escapeHtml(formatHistoryDate(day))}</span>
+          <span class="history-detail">${total} question${total === 1 ? '' : 's'} \u2014 ${escapeHtml(names)}${both ? ' <span class="history-both">both</span>' : ''}</span>
+        </div>`;
+      });
+      html += `</div>`;
+    }
+  }
+  el.innerHTML = html;
 }
 
 function renderFilterBar() {
@@ -1042,6 +1138,16 @@ function renderManage() {
 
 if (state.current && state.current.running) startTick();
 render();
+</script>
+<script src="https://cdn.jsdelivr.net/npm/lenis@1/dist/lenis.min.js"></script>
+<script>
+  if (window.Lenis) {
+    try {
+      const lenis = new Lenis({ duration: 1.1, smoothWheel: true });
+      function raf(time) { lenis.raf(time); requestAnimationFrame(raf); }
+      requestAnimationFrame(raf);
+    } catch (e) {}
+  }
 </script>
 </body>
 </html>
